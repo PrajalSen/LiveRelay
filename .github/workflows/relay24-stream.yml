@@ -1,0 +1,72 @@
+name: Relay24 YouTube Live
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Auto-starts a fresh runner every 5 hours (before GitHub's 6-hour limit)
+    - cron: '0 */5 * * *'
+
+# Prevents two runners from streaming to the same YouTube key at once
+concurrency:
+  group: relay24-youtube-stream
+  cancel-in-progress: false
+
+jobs:
+  stream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg curl
+
+      - name: Run Relay24 Worker (connected mode) or Direct Video Loop
+        env:
+          YOUTUBE_RTMP_URL: rtmp://a.rtmp.youtube.com/live2
+          YOUTUBE_STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
+          VIDEO_URL: ${{ secrets.VIDEO_URL }}
+          RELAY_CONTROL_URL: ${{ secrets.RELAY_CONTROL_URL }}
+          RELAY_AGENT_TOKEN: ${{ secrets.RELAY_AGENT_TOKEN }}
+          RELAY_VIDEO_DIR: /tmp/relay24-videos
+          RELAY_HOST_LABEL: github-actions
+          MAX_RUNTIME_SECONDS: '17400'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/relay24-videos
+
+          if [ -z "$YOUTUBE_STREAM_KEY" ]; then
+            echo "Missing YOUTUBE_STREAM_KEY repository secret."
+            exit 1
+          fi
+
+          # Mode A: Connected to your Relay24 control panel (if worker.mjs is in repo)
+          if [ -f "./worker.mjs" ] && [ -n "$RELAY_CONTROL_URL" ] && [ -n "$RELAY_AGENT_TOKEN" ]; then
+            echo "Starting Relay24 connected worker for up to 4h50m..."
+            node ./worker.mjs
+            exit 0
+          fi
+
+          # Mode B: Standalone direct HTTPS MP4 loop (no external control server required)
+          if [ -z "$VIDEO_URL" ]; then
+            echo "Set VIDEO_URL secret to a direct HTTPS .mp4 link (e.g. from GitHub Releases)."
+            exit 1
+          fi
+
+          echo "Downloading video from VIDEO_URL..."
+          curl -fsSL "$VIDEO_URL" -o /tmp/relay24-videos/loop.mp4
+
+          echo "Streaming loop.mp4 to YouTube for up to 4h50m..."
+          timeout 17400 ffmpeg -re -stream_loop -1 -i /tmp/relay24-videos/loop.mp4 \
+            -c:v copy -c:a copy \
+            -flvflags no_duration_filesize \
+            -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
