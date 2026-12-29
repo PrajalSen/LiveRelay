@@ -20,10 +20,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Install FFmpeg
         run: |
@@ -40,7 +40,7 @@ jobs:
           RELAY_AGENT_TOKEN: ${{ secrets.RELAY_AGENT_TOKEN }}
           RELAY_VIDEO_DIR: /tmp/relay24-videos
           RELAY_HOST_LABEL: github-actions
-          MAX_RUNTIME_SECONDS: '17400'
+          MAX_RUNTIME_SECONDS: '19800'
         run: |
           set -euo pipefail
           mkdir -p /tmp/relay24-videos
@@ -77,26 +77,26 @@ jobs:
           curl -fsSL "$VIDEO_URL" -o "$INPUT_FILE"
 
           if [ "$EXT" = "m4a" ] || [ "$EXT" = "mp3" ] || [ "$EXT" = "wav" ]; then
-            echo "Audio-only file detected. Generating lightweight 1280x720 video track for YouTube Live..."
+            echo "Audio-only file detected ($EXT). Looping seamlessly for 5.5 hours with 1280x720 video track..."
             if [ -n "${COVER_IMAGE_URL:-}" ]; then
               curl -fsSL "$COVER_IMAGE_URL" -o /tmp/relay24-videos/cover.jpg
-              timeout 17400 ffmpeg -re -loop 1 -framerate 2 -i /tmp/relay24-videos/cover.jpg \
-                -stream_loop -1 -i "$INPUT_FILE" \
+              timeout 19800 ffmpeg -re -loop 1 -framerate 2 -i /tmp/relay24-videos/cover.jpg \
+                -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
                 -c:v libx264 -preset veryfast -tune stillimage -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
                 -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
                 -flvflags no_duration_filesize \
                 -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
             else
-              timeout 17400 ffmpeg -re -f lavfi -i "color=c=#0b0e14:s=1280x720:r=15" \
-                -stream_loop -1 -i "$INPUT_FILE" \
+              timeout 19800 ffmpeg -re -f lavfi -i "color=c=#0b0e14:s=1280x720:r=15" \
+                -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
                 -c:v libx264 -preset ultrafast -b:v 600k -maxrate 600k -bufsize 1200k \
                 -pix_fmt yuv420p -g 30 -c:a aac -b:a 128k -ar 44100 \
                 -flvflags no_duration_filesize \
                 -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
             fi
           else
-            echo "Streaming $INPUT_FILE to YouTube for up to 4h50m..."
-            timeout 17400 ffmpeg -re -stream_loop -1 -i "$INPUT_FILE" \
+            echo "Streaming $INPUT_FILE in an endless loop for 5.5 hours..."
+            timeout 19800 ffmpeg -re -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
               -c:v copy -c:a copy \
               -flvflags no_duration_filesize \
               -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
