@@ -35,6 +35,7 @@ jobs:
           YOUTUBE_RTMP_URL: rtmp://a.rtmp.youtube.com/live2
           YOUTUBE_STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY }}
           VIDEO_URL: ${{ secrets.VIDEO_URL }}
+          COVER_IMAGE_URL: ${{ secrets.COVER_IMAGE_URL }}
           RELAY_CONTROL_URL: ${{ secrets.RELAY_CONTROL_URL }}
           RELAY_AGENT_TOKEN: ${{ secrets.RELAY_AGENT_TOKEN }}
           RELAY_VIDEO_DIR: /tmp/relay24-videos
@@ -56,17 +57,47 @@ jobs:
             exit 0
           fi
 
-          # Mode B: Standalone direct HTTPS MP4 loop (no external control server required)
+          # Mode B: Standalone direct HTTPS MP4 / M4A / MP3 loop
           if [ -z "$VIDEO_URL" ]; then
-            echo "Set VIDEO_URL secret to a direct HTTPS .mp4 link (e.g. from GitHub Releases)."
+            echo "Set VIDEO_URL secret to a direct HTTPS .mp4 or .m4a link (e.g. from GitHub Releases)."
             exit 1
           fi
 
-          echo "Downloading video from VIDEO_URL..."
-          curl -fsSL "$VIDEO_URL" -o /tmp/relay24-videos/loop.mp4
+          EXT="mp4"
+          case "${VIDEO_URL%%\?*}" in
+            *.m4a|*.M4A) EXT="m4a" ;;
+            *.mp3|*.MP3) EXT="mp3" ;;
+            *.wav|*.WAV) EXT="wav" ;;
+            *.mkv|*.MKV) EXT="mkv" ;;
+            *.mov|*.MOV) EXT="mov" ;;
+          esac
 
-          echo "Streaming loop.mp4 to YouTube for up to 4h50m..."
-          timeout 17400 ffmpeg -re -stream_loop -1 -i /tmp/relay24-videos/loop.mp4 \
-            -c:v copy -c:a copy \
-            -flvflags no_duration_filesize \
-            -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+          INPUT_FILE="/tmp/relay24-videos/loop.$EXT"
+          echo "Downloading media ($EXT) from VIDEO_URL..."
+          curl -fsSL "$VIDEO_URL" -o "$INPUT_FILE"
+
+          if [ "$EXT" = "m4a" ] || [ "$EXT" = "mp3" ] || [ "$EXT" = "wav" ]; then
+            echo "Audio-only file detected. Generating lightweight 1280x720 video track for YouTube Live..."
+            if [ -n "${COVER_IMAGE_URL:-}" ]; then
+              curl -fsSL "$COVER_IMAGE_URL" -o /tmp/relay24-videos/cover.jpg
+              timeout 17400 ffmpeg -re -loop 1 -framerate 2 -i /tmp/relay24-videos/cover.jpg \
+                -stream_loop -1 -i "$INPUT_FILE" \
+                -c:v libx264 -preset veryfast -tune stillimage -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
+                -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
+                -flvflags no_duration_filesize \
+                -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+            else
+              timeout 17400 ffmpeg -re -f lavfi -i "color=c=#0b0e14:s=1280x720:r=15" \
+                -stream_loop -1 -i "$INPUT_FILE" \
+                -c:v libx264 -preset ultrafast -b:v 600k -maxrate 600k -bufsize 1200k \
+                -pix_fmt yuv420p -g 30 -c:a aac -b:a 128k -ar 44100 \
+                -flvflags no_duration_filesize \
+                -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+            fi
+          else
+            echo "Streaming $INPUT_FILE to YouTube for up to 4h50m..."
+            timeout 17400 ffmpeg -re -stream_loop -1 -i "$INPUT_FILE" \
+              -c:v copy -c:a copy \
+              -flvflags no_duration_filesize \
+              -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+          fi
