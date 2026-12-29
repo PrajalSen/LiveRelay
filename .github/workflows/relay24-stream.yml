@@ -79,13 +79,47 @@ jobs:
           if [ "$EXT" = "m4a" ] || [ "$EXT" = "mp3" ] || [ "$EXT" = "wav" ]; then
             echo "Audio-only file detected ($EXT). Looping seamlessly for 5.5 hours with 1280x720 video track..."
             if [ -n "${COVER_IMAGE_URL:-}" ]; then
-              curl -fsSL "$COVER_IMAGE_URL" -o /tmp/relay24-videos/cover.jpg
-              timeout 19800 ffmpeg -re -loop 1 -framerate 2 -i /tmp/relay24-videos/cover.jpg \
-                -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
-                -c:v libx264 -preset veryfast -tune stillimage -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2" \
-                -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -ar 44100 \
-                -flvflags no_duration_filesize \
-                -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              COVER_EXT="jpg"
+              case "${COVER_IMAGE_URL%%\?*}" in
+                *.gif|*.GIF) COVER_EXT="gif" ;;
+                *.mp4|*.MP4) COVER_EXT="mp4" ;;
+                *.webm|*.WEBM) COVER_EXT="webm" ;;
+                *.mov|*.MOV) COVER_EXT="mov" ;;
+                *.png|*.PNG) COVER_EXT="png" ;;
+                *.webp|*.WEBP) COVER_EXT="webp" ;;
+              esac
+              COVER_FILE="/tmp/relay24-videos/cover.$COVER_EXT"
+              echo "Downloading visual background ($COVER_EXT) from COVER_IMAGE_URL..."
+              curl -fsSL "$COVER_IMAGE_URL" -o "$COVER_FILE"
+
+              if [ "$COVER_EXT" = "gif" ]; then
+                timeout 19800 ffmpeg -re -ignore_loop 0 -i "$COVER_FILE" \
+                  -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -c:v libx264 -preset veryfast -b:v 2500k -maxrate 2500k -bufsize 5000k \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -r 24 -g 48 -c:a aac -b:a 128k -ar 44100 \
+                  -flvflags no_duration_filesize \
+                  -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              elif [ "$COVER_EXT" = "mp4" ] || [ "$COVER_EXT" = "webm" ] || [ "$COVER_EXT" = "mov" ]; then
+                timeout 19800 ffmpeg -re -fflags +genpts -stream_loop -1 -i "$COVER_FILE" \
+                  -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -c:v libx264 -preset veryfast -b:v 2500k -maxrate 2500k -bufsize 5000k \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -r 30 -g 60 -c:a aac -b:a 128k -ar 44100 \
+                  -flvflags no_duration_filesize \
+                  -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              else
+                timeout 19800 ffmpeg -re -loop 1 -framerate 2 -i "$COVER_FILE" \
+                  -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -c:v libx264 -preset veryfast -tune stillimage \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -g 60 -c:a aac -b:a 128k -ar 44100 \
+                  -flvflags no_duration_filesize \
+                  -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              fi
             else
               timeout 19800 ffmpeg -re -f lavfi -i "color=c=#0b0e14:s=1280x720:r=15" \
                 -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
