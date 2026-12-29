@@ -1,0 +1,137 @@
+name: Relay24 YouTube Live #2
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Auto-starts a fresh runner every 5 hours (before GitHub's 6-hour limit)
+    - cron: '0 */5 * * *'
+
+# Prevents duplicate runners for this specific stream key
+concurrency:
+  group: relay24-youtube-stream-2
+  cancel-in-progress: false
+
+jobs:
+  stream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg curl
+
+      - name: Run Relay24 Worker (connected mode) or Direct Video Loop
+        env:
+          YOUTUBE_RTMP_URL: rtmp://a.rtmp.youtube.com/live2
+          YOUTUBE_STREAM_KEY: ${{ secrets.YOUTUBE_STREAM_KEY_2 }}
+          VIDEO_URL: ${{ secrets.VIDEO_URL_2 }}
+          COVER_IMAGE_URL: ${{ secrets.COVER_IMAGE_URL_2 }}
+          RELAY_CONTROL_URL: ${{ secrets.RELAY_CONTROL_URL }}
+          RELAY_AGENT_TOKEN: ${{ secrets.RELAY_AGENT_TOKEN }}
+          RELAY_VIDEO_DIR: /tmp/relay24-videos
+          RELAY_HOST_LABEL: github-actions-2
+          MAX_RUNTIME_SECONDS: '19800'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/relay24-videos
+
+          if [ -z "$YOUTUBE_STREAM_KEY" ]; then
+            echo "Missing YOUTUBE_STREAM_KEY repository secret."
+            exit 1
+          fi
+
+          # Mode A: Connected to your Relay24 control panel (if worker.mjs is in repo)
+          if [ -f "./worker.mjs" ] && [ -n "$RELAY_CONTROL_URL" ] && [ -n "$RELAY_AGENT_TOKEN" ]; then
+            echo "Starting Relay24 connected worker for up to 4h50m..."
+            node ./worker.mjs
+            exit 0
+          fi
+
+          # Mode B: Standalone direct HTTPS MP4 / M4A / MP3 loop
+          if [ -z "$VIDEO_URL" ]; then
+            echo "Set VIDEO_URL secret to a direct HTTPS .mp4 or .m4a link (e.g. from GitHub Releases)."
+            exit 1
+          fi
+
+          EXT="mp4"
+          case "${VIDEO_URL%%\?*}" in
+            *.m4a|*.M4A) EXT="m4a" ;;
+            *.mp3|*.MP3) EXT="mp3" ;;
+            *.wav|*.WAV) EXT="wav" ;;
+            *.mkv|*.MKV) EXT="mkv" ;;
+            *.mov|*.MOV) EXT="mov" ;;
+          esac
+
+          INPUT_FILE="/tmp/relay24-videos/loop.$EXT"
+          echo "Downloading media ($EXT) from VIDEO_URL..."
+          curl -fsSL "$VIDEO_URL" -o "$INPUT_FILE"
+
+          if [ "$EXT" = "m4a" ] || [ "$EXT" = "mp3" ] || [ "$EXT" = "wav" ]; then
+            echo "Audio-only file detected ($EXT). Looping seamlessly for 5.5 hours with 1280x720 video track..."
+            if [ -n "${COVER_IMAGE_URL:-}" ]; then
+              COVER_EXT="jpg"
+              case "${COVER_IMAGE_URL%%\?*}" in
+                *.gif|*.GIF) COVER_EXT="gif" ;;
+                *.mp4|*.MP4) COVER_EXT="mp4" ;;
+                *.webm|*.WEBM) COVER_EXT="webm" ;;
+                *.mov|*.MOV) COVER_EXT="mov" ;;
+                *.png|*.PNG) COVER_EXT="png" ;;
+                *.webp|*.WEBP) COVER_EXT="webp" ;;
+              esac
+              COVER_FILE="/tmp/relay24-videos/cover.$COVER_EXT"
+              echo "Downloading visual background ($COVER_EXT) from COVER_IMAGE_URL..."
+              curl -fsSL "$COVER_IMAGE_URL" -o "$COVER_FILE"
+
+              if [ "$COVER_EXT" = "gif" ]; then
+                timeout 19800 ffmpeg -re -ignore_loop 0 -i "$COVER_FILE" \
+                  -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -c:v libx264 -preset veryfast -b:v 2500k -maxrate 2500k -bufsize 5000k \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -r 24 -g 48 -c:a aac -b:a 128k -ar 44100 \
+                  -flvflags no_duration_filesize \
+                  -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              elif [ "$COVER_EXT" = "mp4" ] || [ "$COVER_EXT" = "webm" ] || [ "$COVER_EXT" = "mov" ]; then
+                timeout 19800 ffmpeg -re -fflags +genpts -stream_loop -1 -i "$COVER_FILE" \
+                  -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -c:v libx264 -preset veryfast -b:v 2500k -maxrate 2500k -bufsize 5000k \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -r 30 -g 60 -c:a aac -b:a 128k -ar 44100 \
+                  -flvflags no_duration_filesize \
+                  -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              else
+                timeout 19800 ffmpeg -re -loop 1 -framerate 2 -i "$COVER_FILE" \
+                  -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                  -map 0:v:0 -map 1:a:0 \
+                  -c:v libx264 -preset veryfast -tune stillimage \
+                  -vf "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,format=yuv420p" \
+                  -g 60 -c:a aac -b:a 128k -ar 44100 \
+                  -flvflags no_duration_filesize \
+                  -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+              fi
+            else
+              timeout 19800 ffmpeg -re -f lavfi -i "color=c=#0b0e14:s=1280x720:r=15" \
+                -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+                -c:v libx264 -preset ultrafast -b:v 600k -maxrate 600k -bufsize 1200k \
+                -pix_fmt yuv420p -g 30 -c:a aac -b:a 128k -ar 44100 \
+                -flvflags no_duration_filesize \
+                -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+            fi
+          else
+            echo "Streaming $INPUT_FILE in an endless loop for 5.5 hours..."
+            timeout 19800 ffmpeg -re -fflags +genpts -stream_loop -1 -i "$INPUT_FILE" \
+              -c:v copy -c:a copy \
+              -flvflags no_duration_filesize \
+              -f flv "${YOUTUBE_RTMP_URL%/}/$YOUTUBE_STREAM_KEY" || true
+          fi
